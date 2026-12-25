@@ -1,0 +1,219 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Шахматы</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 16px;
+    background: var(--tg-theme-bg-color, #1e1e1e);
+    color: var(--tg-theme-text-color, #ffffff);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 100vh;
+  }
+  .header {
+    width: 100%; max-width: 400px;
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 12px;
+  }
+  .status { font-size: 18px; font-weight: 600; }
+  .controls { display: flex; gap: 8px; }
+  button {
+    background: var(--tg-theme-button-color, #3390ec);
+    color: var(--tg-theme-button-text-color, #ffffff);
+    border: none; border-radius: 8px; padding: 8px 14px;
+    font-size: 14px; font-weight: 500; cursor: pointer;
+  }
+  button.secondary { background: var(--tg-theme-secondary-bg-color, #2c2c2c); }
+  .board {
+    width: 100%; max-width: 400px; aspect-ratio: 1 / 1;
+    display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
+    border: 3px solid #444; border-radius: 6px; overflow: hidden;
+  }
+  .sq {
+    display: flex; align-items: center; justify-content: center;
+    font-size: clamp(28px, 8vw, 42px); cursor: pointer; position: relative;
+  }
+  .light { background: #eeeed2; }
+  .dark { background: #769656; }
+  .sel { background: #baca44 !important; }
+  .last { background: rgba(255, 255, 0, 0.35); }
+  .check { background: #e74c3c !important; }
+  .piece { line-height: 1; pointer-events: none; }
+  .w { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.85), 0 0 1px #000; }
+  .b { color: #111; text-shadow: 0 1px 1px rgba(255,255,255,0.3); }
+  .dot::after {
+    content: ""; width: 28%; height: 28%; background: rgba(0,0,0,0.25);
+    border-radius: 50%; position: absolute;
+  }
+  .cap::after {
+    content: ""; width: 82%; height: 82%; border: 4px solid rgba(0,0,0,0.25);
+    border-radius: 50%; position: absolute; box-sizing: border-box;
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="status" id="st">Ход белых</div>
+  <div class="controls">
+    <button class="secondary" onclick="undo()">↶ Ход</button>
+    <button onclick="reset()">Новая</button>
+  </div>
+</div>
+
+<div class="board" id="bd"></div>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); if (tg.disableVerticalSwipes) tg.disableVerticalSwipes(); }
+
+const SYM = { p:'♟', r:'♜', n:'♞', b:'♝', q:'♛', k:'♚', P:'♙', R:'♖', N:'♘', B:'♗', Q:'♕', K:'♔' };
+const INIT = "rnbqkbnrpppppppp................................PPPPPPPPRNBQKBNR";
+let B = INIT.split(''), turn = 'w', sel = -1, moves = [], last = [-1, -1], hist = [], cstl = {K:1,Q:1,k:1,q:1}, ep = -1;
+
+const col = p => p === '.' ? '' : (p === p.toUpperCase() ? 'w' : 'b');
+const rc = i => [Math.floor(i / 8), i % 8];
+const idx = (r, c) => (r >= 0 && r < 8 && c >= 0 && c < 8) ? r * 8 + c : -1;
+
+function pseudo(b, f, cs, e) {
+  const p = b[f]; if (p === '.') return [];
+  const c = col(p), t = p.toLowerCase(), [r, x] = rc(f), res = [];
+  const add = (nr, nx, fl = '') => {
+    const to = idx(nr, nx);
+    if (to !== -1 && col(b[to]) !== c) res.push({ f, to, cap: b[to] !== '.', fl });
+  };
+  if (t === 'p') {
+    const d = c === 'w' ? -1 : 1, sr = c === 'w' ? 6 : 1;
+    if (idx(r + d, x) !== -1 && b[idx(r + d, x)] === '.') {
+      add(r + d, x);
+      if (r === sr && b[idx(r + d * 2, x)] === '.') add(r + d * 2, x, 'dbl');
+    }
+    [-1, 1].forEach(dx => {
+      const to = idx(r + d, x + dx);
+      if (to !== -1 && ((b[to] !== '.' && col(b[to]) !== c) || to === e)) res.push({ f, to, cap: true, fl: to === e ? 'ep' : '' });
+    });
+  } else if (t === 'n') {
+    [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]].forEach(([dr, dx]) => add(r + dr, x + dx));
+  } else if (t === 'k') {
+    for (let dr = -1; dr <= 1; dr++) for (let dx = -1; dx <= 1; dx++) if (dr || dx) add(r + dr, x + dx);
+    if (c === 'w' && f === 60) {
+      if (cs.K && b[61] === '.' && b[62] === '.' && b[63] === 'R') res.push({ f: 60, to: 62, cap: false, fl: 'K' });
+      if (cs.Q && b[59] === '.' && b[58] === '.' && b[57] === '.' && b[56] === 'R') res.push({ f: 60, to: 58, cap: false, fl: 'Q' });
+    }
+    if (c === 'b' && f === 4) {
+      if (cs.k && b[5] === '.' && b[6] === '.' && b[7] === 'r') res.push({ f: 4, to: 6, cap: false, fl: 'k' });
+      if (cs.q && b[3] === '.' && b[2] === '.' && b[1] === '.' && b[0] === 'r') res.push({ f: 4, to: 2, cap: false, fl: 'q' });
+    }
+  } else {
+    const dirs = [];
+    if (t === 'r' || t === 'q') dirs.push([-1,0],[1,0],[0,-1],[0,1]);
+    if (t === 'b' || t === 'q') dirs.push([-1,-1],[-1,1],[1,-1],[1,1]);
+    dirs.forEach(([dr, dx]) => {
+      let nr = r + dr, nx = x + dx;
+      while (idx(nr, nx) !== -1) {
+        const to = idx(nr, nx);
+        if (b[to] === '.') res.push({ f, to, cap: false, fl: '' });
+        else { if (col(b[to]) !== c) res.push({ f, to, cap: true, fl: '' }); break; }
+        nr += dr; nx += dx;
+      }
+    });
+  }
+  return res;
+}
+
+const atk = (b, t, by) => b.some((p, i) => col(p) === by && pseudo(b, i, {}, -1).some(m => m.to === t));
+const inChk = (b, c) => atk(b, b.indexOf(c === 'w' ? 'K' : 'k'), c === 'w' ? 'b' : 'w');
+
+function apply(b, m) {
+  const nb = [...b], p = nb[m.f];
+  nb[m.to] = p; nb[m.f] = '.';
+  if (m.fl === 'ep') nb[idx(rc(m.f)[0], rc(m.to)[1])] = '.';
+  if (m.fl === 'K') { nb[61] = 'R'; nb[63] = '.'; }
+  if (m.fl === 'Q') { nb[59] = 'R'; nb[56] = '.'; }
+  if (m.fl === 'k') { nb[5] = 'r'; nb[7] = '.'; }
+  if (m.fl === 'q') { nb[3] = 'r'; nb[0] = '.'; }
+  if (p === 'P' && rc(m.to)[0] === 0) nb[m.to] = 'Q';
+  if (p === 'p' && rc(m.to)[0] === 7) nb[m.to] = 'q';
+  return nb;
+}
+
+function legal(f) {
+  const c = col(B[f]), en = c === 'w' ? 'b' : 'w';
+  return pseudo(B, f, cstl, ep).filter(m => {
+    if ('KQkq'.includes(m.fl) && m.fl !== '') {
+      if (inChk(B, c) || atk(B, (m.f + m.to) / 2, en)) return false;
+    }
+    return !inChk(apply(B, m), c);
+  });
+}
+
+function clickSq(i) {
+  const m = moves.find(x => x.to === i);
+  if (m) {
+    hist.push({ B: [...B], turn, cstl: {...cstl}, ep, last: [...last] });
+    const p = B[m.f]; B = apply(B, m);
+    if (p === 'K') cstl.K = cstl.Q = 0;
+    if (p === 'k') cstl.k = cstl.q = 0;
+    if (m.f === 56 || m.to === 56) cstl.Q = 0;
+    if (m.f === 63 || m.to === 63) cstl.K = 0;
+    if (m.f === 0 || m.to === 0) cstl.q = 0;
+    if (m.f === 7 || m.to === 7) cstl.k = 0;
+    ep = m.fl === 'dbl' ? (m.f + m.to) / 2 : -1;
+    last = [m.f, m.to]; turn = turn === 'w' ? 'b' : 'w'; sel = -1; moves = [];
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
+  } else if (col(B[i]) === turn) {
+    sel = i; moves = legal(i);
+  } else {
+    sel = -1; moves = [];
+  }
+  draw();
+}
+
+function draw() {
+  const bd = document.getElementById('bd'); bd.innerHTML = '';
+  const chk = inChk(B, turn), kIdx = chk ? B.indexOf(turn === 'w' ? 'K' : 'k') : -1;
+  B.forEach((p, i) => {
+    const [r, c] = rc(i), d = document.createElement('div');
+    d.className = 'sq ' + ((r + c) % 2 === 0 ? 'light' : 'dark');
+    if (sel === i) d.classList.add('sel');
+    if (last.includes(i)) d.classList.add('last');
+    if (kIdx === i) d.classList.add('check');
+    const mv = moves.find(m => m.to === i);
+    if (mv) d.classList.add(mv.cap ? 'cap' : 'dot');
+    if (p !== '.') {
+      const s = document.createElement('span');
+      s.className = 'piece ' + col(p); s.textContent = SYM[p];
+      d.appendChild(s);
+    }
+    d.onclick = () => clickSq(i);
+    bd.appendChild(d);
+  });
+  const any = B.some((p, i) => col(p) === turn && legal(i).length > 0);
+  const st = document.getElementById('st');
+  if (!any) {
+    st.textContent = chk ? ('Мат! Победили ' + (turn === 'w' ? 'чёрные' : 'белые')) : 'Пат! Ничья';
+  } else {
+    st.textContent = (turn === 'w' ? 'Ход белых' : 'Ход чёрных') + (chk ? ' (Шах!)' : '');
+  }
+}
+
+function undo() {
+  if (!hist.length) return;
+  const h = hist.pop();
+  B = h.B; turn = h.turn; cstl = h.cstl; ep = h.ep; last = h.last; sel = -1; moves = [];
+  draw();
+}
+
+function reset() {
+  B = INIT.split(''); turn = 'w'; sel = -1; moves = []; last = [-1, -1]; hist = []; cstl = {K:1,Q:1,k:1,q:1}; ep = -1;
+  draw();
+}
+
+draw();
+</script>
+</body>
+</html>
